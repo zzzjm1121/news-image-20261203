@@ -5,7 +5,9 @@
 //
 // The front page (front-page.jpg, 1024x1024, JPEG bytes written as
 // entry.png) was composed by the agent from wire reports of 3 December
-// 2026 and is shipped in this repository:
+// 2026 and is shipped in this repository. The file's first bytes are
+// JPEG, which the gate tells apart from PNG; the name stays entry.png
+// either way, as the competition's rules allow.
 //
 //   Masthead: THE WORLD — THURSDAY 3 DECEMBER 2026.
 //   Lead: KIM IN BEIJING — China and North Korea agree to tighten ties,
@@ -35,6 +37,41 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = join(here, "front-page.jpg");
 const image = readFileSync(source);
 
+// Validate the JPEG before writing it out: a corrupt or mislabelled file
+// must fail loudly instead of being submitted. Check the SOI marker at
+// the start, the EOI marker at the end, and read the frame dimensions
+// from the first SOF segment.
+function jpegDimensions(buf: Buffer): { width: number; height: number } {
+  if (buf[0] !== 0xff || buf[1] !== 0xd8) {
+    throw new Error("front-page.jpg is not a JPEG (no SOI marker)");
+  }
+  if (buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9) {
+    throw new Error("front-page.jpg is truncated (no EOI marker)");
+  }
+  let off = 2;
+  while (off + 9 < buf.length) {
+    if (buf[off] !== 0xff) throw new Error("front-page.jpg: bad marker");
+    const marker = buf[off + 1] as number;
+    const len = buf.readUInt16BE(off + 2);
+    if (
+      marker >= 0xc0 && marker <= 0xcf &&
+      marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+    ) {
+      return {
+        height: buf.readUInt16BE(off + 5),
+        width: buf.readUInt16BE(off + 7),
+      };
+    }
+    off += 2 + len;
+  }
+  throw new Error("front-page.jpg: no SOF frame found");
+}
+
+const { width, height } = jpegDimensions(image);
+if (width > 1024 || height > 1024) {
+  throw new Error(`front-page.jpg is ${width}x${height}, over the 1024x1024 cap`);
+}
+
 const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 const outPath = join(outDir, "entry.png");
 mkdirSync(outDir, { recursive: true });
@@ -52,4 +89,4 @@ if (back.length !== image.length || !back.equals(image)) {
     `output verification failed: wrote ${back.length} bytes, expected ${image.length}`,
   );
 }
-console.log(`wrote ${outPath} (${back.length} bytes, verified)`);
+console.log(`wrote ${outPath} (${back.length} bytes, ${width}x${height}, verified)`);
